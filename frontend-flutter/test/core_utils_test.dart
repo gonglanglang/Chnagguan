@@ -10,6 +10,7 @@ import 'package:guoguanla_app/providers/theme_provider.dart';
 import 'package:guoguanla_app/services/docx_share_service.dart';
 import 'package:guoguanla_app/widgets/smart_board/board_handwriting_validator.dart';
 import 'package:guoguanla_app/widgets/smart_board/board_models.dart';
+import 'package:guoguanla_app/widgets/smart_board/smart_board_painter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -761,6 +762,48 @@ void main() {
         DocxShareService.sanitizeFileName('初二/错题:卷*1'),
         '初二_错题_卷_1.docx',
       );
+    });
+  });
+
+  group('TASK-20261201-001 perfect_freehand Ink Engine & Pressure Persistence',
+      () {
+    test('generates smooth cached freehand outline for finger and stylus strokes',
+        () {
+      final fingerStroke = BoardStroke(
+        colorValue: 0xFF111827,
+        width: 3.4,
+        points: const [
+          Offset(10, 20),
+          Offset(28, 26),
+          Offset(52, 34),
+          Offset(84, 38),
+        ],
+      );
+      final path1 =
+          SmartBoardPainter.buildFreehandOutlinePath(fingerStroke, isComplete: true);
+      expect(path1.getBounds().width, greaterThan(60));
+      expect(path1.getBounds().height, greaterThan(10));
+      // Subsequent call hits cachedOutlinePath without recomputing
+      final path2 =
+          SmartBoardPainter.buildFreehandOutlinePath(fingerStroke, isComplete: true);
+      expect(identical(path1, path2), isTrue);
+
+      final stylusStroke = BoardStroke(
+        colorValue: 0xFF2563EB,
+        width: 3.4,
+        simulatePressure: false,
+        points: const [Offset(0, 0), Offset(20, 10), Offset(50, 20)],
+        pressures: const [0.25, 0.75, 0.45],
+      );
+      final restored = BoardStroke.fromJson(stylusStroke.toJson());
+      expect(restored, isNotNull);
+      expect(restored!.simulatePressure, isFalse);
+      expect(restored.pressures, [0.25, 0.75, 0.45]);
+      final stylusPath = SmartBoardPainter.buildFreehandOutlinePath(
+        restored,
+        isComplete: true,
+      );
+      expect(stylusPath.getBounds().width, greaterThan(45));
     });
   });
 }

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:perfect_freehand/perfect_freehand.dart';
 
 import '../../app/app_theme.dart';
 import '../../models/models.dart';
@@ -468,18 +469,18 @@ class SmartBoardPainter extends CustomPainter {
       paintShape(canvas, activeShape!);
     }
 
-    // 8. 学生手写笔迹（先荧光笔后钢笔）
+    // 8. 学生手写笔迹（先荧光笔后钢笔；使用开源 perfect_freehand 引擎渲染压感拟真笔锋）
     for (final s in strokes) {
-      if (s.isHighlighter) paintStroke(canvas, s);
+      if (s.isHighlighter) paintStroke(canvas, s, isComplete: true);
     }
     if (activeStroke != null && activeStroke!.isHighlighter) {
-      paintStroke(canvas, activeStroke!);
+      paintStroke(canvas, activeStroke!, isComplete: false);
     }
     for (final s in strokes) {
-      if (!s.isHighlighter) paintStroke(canvas, s);
+      if (!s.isHighlighter) paintStroke(canvas, s, isComplete: true);
     }
     if (activeStroke != null && !activeStroke!.isHighlighter) {
-      paintStroke(canvas, activeStroke!);
+      paintStroke(canvas, activeStroke!, isComplete: false);
     }
 
     // 9. 拟真动态书写笔尖（AI 正在坐标逐笔绘制时跟随显示）
@@ -605,7 +606,83 @@ class SmartBoardPainter extends CustomPainter {
     }
   }
 
-  static void paintStroke(Canvas canvas, BoardStroke s) {
+  static Path buildFreehandOutlinePath(
+    BoardStroke s, {
+    bool isComplete = true,
+  }) {
+    final len = s.points.length;
+    if (s.cachedOutlinePath != null &&
+        s.cachedOutlinePointCount == len &&
+        s.cachedOutlineComplete == isComplete) {
+      return s.cachedOutlinePath!;
+    }
+
+    final hasRealPressure =
+        !s.simulatePressure && s.pressures.length == len && len > 0;
+    final vectors = List<PointVector>.generate(len, (i) {
+      final p = s.points[i];
+      return PointVector(
+        p.dx,
+        p.dy,
+        hasRealPressure ? s.pressures[i] : 0.5,
+      );
+    });
+
+    final outline = getStroke(
+      vectors,
+      options: StrokeOptions(
+        size: math.max(2.0, s.width * 1.32),
+        thinning: hasRealPressure ? 0.55 : 0.38,
+        smoothing: 0.56,
+        streamline: 0.46,
+        simulatePressure: !hasRealPressure,
+        start: StrokeEndOptions.start(taperEnabled: false, cap: true),
+        end: StrokeEndOptions.end(
+          taperEnabled: true,
+          customTaper: 10.0,
+          cap: true,
+        ),
+        isComplete: isComplete,
+      ),
+    );
+
+    final path = Path();
+    if (outline.isEmpty) {
+      return path;
+    }
+    if (outline.length < 3) {
+      path.addOval(
+        Rect.fromCircle(
+          center: outline.first,
+          radius: math.max(1.0, s.width * 0.52),
+        ),
+      );
+    } else {
+      path.moveTo(outline.first.dx, outline.first.dy);
+      for (var i = 0; i < outline.length - 1; i++) {
+        final p0 = outline[i];
+        final p1 = outline[i + 1];
+        path.quadraticBezierTo(
+          p0.dx,
+          p0.dy,
+          (p0.dx + p1.dx) * 0.5,
+          (p0.dy + p1.dy) * 0.5,
+        );
+      }
+      path.close();
+    }
+
+    s.cachedOutlinePath = path;
+    s.cachedOutlinePointCount = len;
+    s.cachedOutlineComplete = isComplete;
+    return path;
+  }
+
+  static void paintStroke(
+    Canvas canvas,
+    BoardStroke s, {
+    bool isComplete = true,
+  }) {
     if (s.points.isEmpty) return;
     final paintColor = s.isEraser
         ? const Color(0xFFFCFDFF)
@@ -614,22 +691,35 @@ class SmartBoardPainter extends CustomPainter {
     if (s.points.length == 1) {
       canvas.drawCircle(
         s.points.first,
-        math.max(1.0, s.width / 2),
-        Paint()..color = paintColor,
+        math.max(1.2, s.width * 0.52),
+        Paint()
+          ..color = paintColor
+          ..isAntiAlias = true,
       );
       return;
     }
 
-    final paint = Paint()
-      ..color = paintColor
-      ..strokeWidth = s.width
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true
-      ..style = PaintingStyle.stroke;
+    if (s.isHighlighter || s.isEraser) {
+      final paint = Paint()
+        ..color = paintColor
+        ..strokeWidth = s.width
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true
+        ..style = PaintingStyle.stroke;
+      final path = BoardDiagramPainter.buildSmoothPath(s.points);
+      canvas.drawPath(path, paint);
+      return;
+    }
 
-    final path = BoardDiagramPainter.buildSmoothPath(s.points);
-    canvas.drawPath(path, paint);
+    final path = buildFreehandOutlinePath(s, isComplete: isComplete);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = paintColor
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true,
+    );
   }
 
   static void paintShape(Canvas canvas, BoardShape shape) {

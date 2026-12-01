@@ -40,22 +40,38 @@ class BoardStroke {
     required this.colorValue,
     required this.width,
     required this.points,
+    List<double>? pressures,
+    this.simulatePressure = true,
     this.isEraser = false,
     this.isHighlighter = false,
-  });
+  }) : pressures = pressures ?? <double>[];
 
   final int colorValue;
   final double width;
   final List<Offset> points;
+  final List<double> pressures;
+  final bool simulatePressure;
   final bool isEraser;
   final bool isHighlighter;
 
+  /// `perfect_freehand` 渲染轮廓 Path 缓存（避免平移/缩放每帧重复计算几何轮廓）
+  Path? cachedOutlinePath;
+  int cachedOutlinePointCount = -1;
+  bool cachedOutlineComplete = false;
+
   Color get color => Color(colorValue);
+
+  void invalidateCache() {
+    cachedOutlinePath = null;
+    cachedOutlinePointCount = -1;
+  }
 
   BoardStroke clone() => BoardStroke(
         colorValue: colorValue,
         width: width,
         points: List<Offset>.from(points),
+        pressures: List<double>.from(pressures),
+        simulatePressure: simulatePressure,
         isEraser: isEraser,
         isHighlighter: isHighlighter,
       );
@@ -101,6 +117,11 @@ class BoardStroke {
         'w': width,
         if (isEraser) 'e': true,
         if (isHighlighter) 'h': true,
+        if (!simulatePressure) 'sp': false,
+        if (pressures.length == points.length && pressures.isNotEmpty)
+          'pr': pressures
+              .map((v) => double.parse(v.clamp(0.0, 1.0).toStringAsFixed(2)))
+              .toList(),
         'p': points
             .map((o) => <double>[
                   double.parse(o.dx.toStringAsFixed(1)),
@@ -123,11 +144,21 @@ class BoardStroke {
       }
     }
     if (pts.isEmpty) return null;
+    final rawPr = json['pr'];
+    final pressures = <double>[];
+    if (rawPr is List && rawPr.length == pts.length) {
+      for (final item in rawPr) {
+        final v = (item as num?)?.toDouble();
+        pressures.add((v ?? 0.5).clamp(0.0, 1.0));
+      }
+    }
     return BoardStroke(
       colorValue: (json['c'] as num?)?.toInt() ?? 0xFF111827,
       width: (json['w'] as num?)?.toDouble() ?? 3.2,
       isEraser: json['e'] == true,
       isHighlighter: json['h'] == true,
+      simulatePressure: json['sp'] != false,
+      pressures: pressures,
       points: pts,
     );
   }

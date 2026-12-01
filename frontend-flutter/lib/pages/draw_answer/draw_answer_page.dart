@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -19,6 +18,8 @@ import '../../widgets/ggl_skin_widgets.dart';
 import '../../widgets/math_text.dart';
 import '../../widgets/question_figure_card.dart';
 import '../../widgets/smart_board/board_models.dart';
+import '../../widgets/smart_board/board_tool_widgets.dart';
+import '../../widgets/smart_board/smart_board_canvas_surface.dart';
 import '../../widgets/smart_board/smart_board_painter.dart';
 
 class DrawAnswerResult {
@@ -68,9 +69,9 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
     Color(0xFFDC2626),
     Color(0xFF059669),
     Color(0xFFD97706),
+    Color(0xFF7C3AED),
   ];
   static const List<double> _strokeWidths = <double>[2.2, 3.4, 5.4];
-  static const List<String> _strokeLabels = <String>['细', '中', '粗'];
   static const double _minZoom = 0.25;
   static const double _maxZoom = 3.0;
   static const int _maxHistory = 50;
@@ -80,6 +81,7 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
   BoardToolMode _tool = BoardToolMode.pen;
   BoardShapeKind _lastShapeKind = BoardShapeKind.line;
   BoardPaperStyle _paperStyle = BoardPaperStyle.dots;
+  bool _showColorPicker = false;
   bool _showShapePicker = false;
   bool _saving = false;
   String _extendHint = '';
@@ -97,11 +99,6 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
   double _panX = 0;
   double _panY = 0;
   double _zoom = 1.0;
-
-  double _gestureStartZoom = 1.0;
-  Offset _gestureAnchorWorld = Offset.zero;
-  Offset? _singlePanLast;
-  bool _isPinching = false;
   Size _canvasSize = Size.zero;
 
   @override
@@ -150,9 +147,6 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
 
   Offset _screenToWorld(Offset screen) =>
       Offset((screen.dx - _panX) / _zoom, (screen.dy - _panY) / _zoom);
-
-  Offset _worldToScreen(Offset world) =>
-      Offset(_panX + world.dx * _zoom, _panY + world.dy * _zoom);
 
   void _notifyExtend(String msg) {
     _extendTimer?.cancel();
@@ -221,192 +215,137 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
     }
   }
 
-  void _onScaleStart(ScaleStartDetails details) {
-    if (_saving) return;
-    if (_showShapePicker) setState(() => _showShapePicker = false);
-
-    final focal = details.localFocalPoint;
-    if (details.pointerCount >= 2) {
-      _isPinching = true;
-      _activeStroke = null;
-      _activeShape = null;
-      _eraserCursorWorld = null;
-      _singlePanLast = null;
-      _gestureStartZoom = _zoom;
-      _gestureAnchorWorld = _screenToWorld(focal);
-      return;
-    }
-
-    _isPinching = false;
-    final worldPt = _screenToWorld(focal);
-    if (_tool == BoardToolMode.hand) {
-      _singlePanLast = focal;
-      return;
-    }
-    if (_tool == BoardToolMode.strokeEraser) {
-      _erasedDuringDrag = false;
-      setState(() => _eraserCursorWorld = worldPt);
-      _eraseAtWorld(worldPt);
-      return;
-    }
-    if (_isShapeTool) {
+  void _closePopovers() {
+    if (_showColorPicker || _showShapePicker) {
       setState(() {
-        _activeShape = BoardShape(
-          kind: _shapeKindForTool(_tool),
-          start: worldPt,
-          end: worldPt,
-          colorValue: _activeColor.toARGB32(),
-          width: math.max(2.2, _strokeWidths[_widthIdx] * 0.9),
-        );
+        _showColorPicker = false;
+        _showShapePicker = false;
       });
-      return;
     }
+  }
 
-    final isHighlighter = _tool == BoardToolMode.highlighter;
+  void _handleViewportChanged(double nextPanX, double nextPanY, double nextZoom) {
+    if (_saving) return;
+    setState(() {
+      _panX = nextPanX;
+      _panY = nextPanY;
+      _zoom = nextZoom;
+    });
+  }
+
+  void _handleStrokeStart(
+    List<Offset> worldPoints,
+    List<double> pressures, {
+    required bool simulatePressure,
+    required bool isHighlighter,
+  }) {
+    if (_saving) return;
     setState(() {
       _activeStroke = BoardStroke(
         colorValue: _activeColor.toARGB32(),
         width: isHighlighter ? 15.0 : _strokeWidths[_widthIdx],
+        points: worldPoints,
+        pressures: pressures,
+        simulatePressure: simulatePressure,
         isHighlighter: isHighlighter,
-        points: <Offset>[worldPt],
       );
     });
   }
 
-  void _onScaleUpdate(ScaleUpdateDetails details) {
-    if (_saving) return;
-    final focal = details.localFocalPoint;
-
-    if (details.pointerCount >= 2 || _isPinching) {
-      if (!_isPinching) {
-        _isPinching = true;
-        _activeStroke = null;
-        _activeShape = null;
-        _eraserCursorWorld = null;
-        _gestureStartZoom = _zoom;
-        _gestureAnchorWorld = _screenToWorld(focal);
-        return;
-      }
-      final nextZoom = (_gestureStartZoom * details.scale).clamp(
-        _minZoom,
-        _maxZoom,
-      );
-      setState(() {
-        _zoom = nextZoom;
-        _panX = focal.dx - _gestureAnchorWorld.dx * nextZoom;
-        _panY = focal.dy - _gestureAnchorWorld.dy * nextZoom;
-      });
-      return;
-    }
-
-    if (_tool == BoardToolMode.hand && _singlePanLast != null) {
-      final delta = focal - _singlePanLast!;
-      _singlePanLast = focal;
-      setState(() {
-        _panX += delta.dx;
-        _panY += delta.dy;
-      });
-      return;
-    }
-
-    if (_tool == BoardToolMode.strokeEraser) {
-      final worldPt = _screenToWorld(focal);
-      setState(() => _eraserCursorWorld = worldPt);
-      _eraseAtWorld(worldPt);
-      return;
-    }
-
-    final shape = _activeShape;
-    if (shape != null) {
-      final worldPt = _screenToWorld(focal);
-      setState(() {
-        _activeShape = BoardShape(
-          kind: shape.kind,
-          start: shape.start,
-          end: worldPt,
-          colorValue: shape.colorValue,
-          width: shape.width,
-        );
-      });
-      return;
-    }
-
+  void _handleStrokeUpdate(Offset worldPt, double pressure) {
     final stroke = _activeStroke;
-    if (stroke != null) {
-      final worldPt = _screenToWorld(focal);
-      final prev = stroke.points.last;
-      final d = worldPt - prev;
-      if ((d.dx * d.dx + d.dy * d.dy) * _zoom * _zoom < 2.0) return;
-      setState(() => stroke.points.add(worldPt));
-    }
+    if (_saving || stroke == null) return;
+    final prev = stroke.points.last;
+    final d = worldPt - prev;
+    if ((d.dx * d.dx + d.dy * d.dy) * _zoom * _zoom < 1.8) return;
+    setState(() {
+      stroke.points.add(worldPt);
+      stroke.pressures.add(pressure);
+      stroke.invalidateCache();
+    });
   }
 
-  void _onScaleEnd(ScaleEndDetails details) {
-    _isPinching = false;
-    _singlePanLast = null;
-
-    if (_eraserCursorWorld != null) {
-      _erasedDuringDrag = false;
-      setState(() => _eraserCursorWorld = null);
-      return;
-    }
-
-    final finishedShape = _activeShape;
-    if (finishedShape != null) {
-      if ((finishedShape.end - finishedShape.start).distance >= 6) {
-        _pushUndoCheckpoint();
-        setState(() {
-          _shapes.add(finishedShape);
-          _activeShape = null;
-        });
-      } else {
-        setState(() => _activeShape = null);
-      }
-      return;
-    }
-
+  void _handleStrokeEnd() {
     final finished = _activeStroke;
     if (finished == null) return;
     _pushUndoCheckpoint();
+    finished.invalidateCache();
     setState(() {
       if (finished.points.isNotEmpty) {
         _strokes.add(finished);
       }
       _activeStroke = null;
     });
+  }
 
-    if (!finished.isEraser &&
-        _canvasSize.width > 0 &&
-        _canvasSize.height > 0 &&
-        finished.points.isNotEmpty) {
-      var maxX = finished.points.first.dx;
-      var maxY = finished.points.first.dy;
-      for (final p in finished.points) {
-        if (p.dx > maxX) maxX = p.dx;
-        if (p.dy > maxY) maxY = p.dy;
-      }
-      final endScreen = _worldToScreen(Offset(maxX, maxY));
-      if (endScreen.dy > _canvasSize.height - 44) {
-        setState(() => _panY -= (_canvasSize.height * 0.34).roundToDouble());
-        _notifyExtend('已自动向下延申书写区');
-      } else if (endScreen.dx > _canvasSize.width - 48) {
-        setState(() => _panX -= (_canvasSize.width * 0.28).roundToDouble());
-        _notifyExtend('已自动向右延申书写区');
-      }
+  void _handleStrokeCancel() {
+    if (_activeStroke == null) return;
+    setState(() => _activeStroke = null);
+  }
+
+  void _handleShapeStart(BoardShapeKind kind, Offset worldStart) {
+    if (_saving) return;
+    setState(() {
+      _activeShape = BoardShape(
+        kind: kind,
+        start: worldStart,
+        end: worldStart,
+        colorValue: _activeColor.toARGB32(),
+        width: math.max(2.2, _strokeWidths[_widthIdx] * 0.9),
+      );
+    });
+  }
+
+  void _handleShapeUpdate(Offset worldEnd) {
+    final shape = _activeShape;
+    if (_saving || shape == null) return;
+    setState(() {
+      _activeShape = BoardShape(
+        kind: shape.kind,
+        start: shape.start,
+        end: worldEnd,
+        colorValue: shape.colorValue,
+        width: shape.width,
+      );
+    });
+  }
+
+  void _handleShapeEnd() {
+    final finishedShape = _activeShape;
+    if (finishedShape == null) return;
+    if ((finishedShape.end - finishedShape.start).distance >= 6) {
+      _pushUndoCheckpoint();
+      setState(() {
+        _shapes.add(finishedShape);
+        _activeShape = null;
+      });
+    } else {
+      setState(() => _activeShape = null);
     }
   }
 
-  void _onPointerSignal(PointerSignalEvent event) {
-    if (event is PointerScrollEvent) {
-      final factor = event.scrollDelta.dy > 0 ? 0.90 : 1.11;
-      final anchor = _screenToWorld(event.localPosition);
-      final nextZoom = (_zoom * factor).clamp(_minZoom, _maxZoom);
-      setState(() {
-        _zoom = nextZoom;
-        _panX = event.localPosition.dx - anchor.dx * _zoom;
-        _panY = event.localPosition.dy - anchor.dy * _zoom;
-      });
-    }
+  void _handleShapeCancel() {
+    if (_activeShape == null) return;
+    setState(() => _activeShape = null);
+  }
+
+  void _handleEraseStart(Offset worldPt) {
+    if (_saving) return;
+    _erasedDuringDrag = false;
+    setState(() => _eraserCursorWorld = worldPt);
+    _eraseAtWorld(worldPt);
+  }
+
+  void _handleEraseUpdate(Offset worldPt) {
+    if (_saving) return;
+    setState(() => _eraserCursorWorld = worldPt);
+    _eraseAtWorld(worldPt);
+  }
+
+  void _handleEraseEnd() {
+    if (_eraserCursorWorld == null) return;
+    _erasedDuringDrag = false;
+    setState(() => _eraserCursorWorld = null);
   }
 
   void _resetZoomTo100() {
@@ -572,6 +511,15 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
         BoardShapeKind.axes => '坐标系',
       };
 
+  IconData _shapeIcon(BoardShapeKind kind) => switch (kind) {
+        BoardShapeKind.line => Icons.horizontal_rule_rounded,
+        BoardShapeKind.dashedLine => Icons.more_horiz_rounded,
+        BoardShapeKind.arrow => Icons.north_east_rounded,
+        BoardShapeKind.rect => Icons.crop_square_rounded,
+        BoardShapeKind.oval => Icons.circle_outlined,
+        BoardShapeKind.axes => Icons.grid_4x4_rounded,
+      };
+
   BoardToolMode _toolForShape(BoardShapeKind kind) => switch (kind) {
         BoardShapeKind.line => BoardToolMode.line,
         BoardShapeKind.dashedLine => BoardToolMode.dashedLine,
@@ -681,123 +629,134 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
                     return Stack(
                       clipBehavior: Clip.hardEdge,
                       children: [
-                        Listener(
-                          onPointerSignal: _onPointerSignal,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onScaleStart: _onScaleStart,
-                            onScaleUpdate: _onScaleUpdate,
-                            onScaleEnd: _onScaleEnd,
-                            child: CustomPaint(
-                              size: Size.infinite,
-                              painter: SmartBoardPainter(
-                                strokes: _strokes,
-                                shapes: _shapes,
-                                activeStroke: _activeStroke,
-                                activeShape: _activeShape,
-                                panX: _panX,
-                                panY: _panY,
-                                zoom: _zoom,
-                                paperStyle: _paperStyle,
-                                eraserCursorWorld: _eraserCursorWorld,
-                                eraserCursorRadius:
-                                    16.0 / math.max(0.4, _zoom),
-                              ),
+                        SmartBoardCanvasSurface(
+                          panX: _panX,
+                          panY: _panY,
+                          zoom: _zoom,
+                          minZoom: _minZoom,
+                          maxZoom: _maxZoom,
+                          tool: _tool,
+                          activeColor: _activeColor,
+                          strokeWidth: _strokeWidths[_widthIdx],
+                          onCanvasPointerDown: _closePopovers,
+                          onViewportChanged: _handleViewportChanged,
+                          onStrokeStart: _handleStrokeStart,
+                          onStrokeUpdate: _handleStrokeUpdate,
+                          onStrokeEnd: _handleStrokeEnd,
+                          onStrokeCancel: _handleStrokeCancel,
+                          onShapeStart: _handleShapeStart,
+                          onShapeUpdate: _handleShapeUpdate,
+                          onShapeEnd: _handleShapeEnd,
+                          onShapeCancel: _handleShapeCancel,
+                          onEraseStart: _handleEraseStart,
+                          onEraseUpdate: _handleEraseUpdate,
+                          onEraseEnd: _handleEraseEnd,
+                          child: CustomPaint(
+                            size: Size.infinite,
+                            painter: SmartBoardPainter(
+                              strokes: _strokes,
+                              shapes: _shapes,
+                              activeStroke: _activeStroke,
+                              activeShape: _activeShape,
+                              panX: _panX,
+                              panY: _panY,
+                              zoom: _zoom,
+                              paperStyle: _paperStyle,
+                              eraserCursorWorld: _eraserCursorWorld,
+                              eraserCursorRadius:
+                                  16.0 / math.max(0.4, _zoom),
                             ),
                           ),
                         ),
                         if (!_hasContent &&
                             _activeStroke == null &&
-                            _activeShape == null &&
-                            _tool != BoardToolMode.hand)
+                            _activeShape == null)
                           const IgnorePointer(
                             child: Center(
                               child: Text(
-                                '平滑手写画板 · 写至边缘自动延申 · 支持几何辅助线与双指缩放',
+                                '单指/触控笔直接书写 · 双指自由平移缩放不留痕',
                                 style: TextStyle(
                                   color: Color(0xFF94A3B8),
-                                  fontSize: 13.5,
+                                  fontSize: 13,
                                 ),
                               ),
                             ),
                           ),
 
-                        if (_showShapePicker)
-                          Positioned(
-                            bottom: 12,
-                            left: 12,
-                            right: 12,
-                            child: Center(
-                              child: GglComicPanel(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 6,
-                                ),
-                                shadowOffset: const Offset(2, 2),
-                                child: Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final kind in BoardShapeKind.values)
-                                      _ToolChip(
-                                        label: _shapeLabel(kind),
-                                        active: _isShapeTool &&
-                                            _shapeKindForTool(_tool) == kind,
-                                        onTap: () => setState(() {
-                                          _lastShapeKind = kind;
-                                          _tool = _toolForShape(kind);
-                                          _showShapePicker = false;
-                                        }),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-
+                        // 始终常驻右上角的撤销 / 重做图标按钮
                         Positioned(
-                          left: 12,
-                          bottom: 12,
-                          child: GglComicPanel(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            shadowOffset: const Offset(2, 2),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                GestureDetector(
-                                  onTap: _resetZoomTo100,
-                                  child: Text(
-                                    '${(_zoom * 100).round()}%',
-                                    style: TextStyle(
-                                      color: colors.ink,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                                Container(
-                                  width: 1.5,
-                                  height: 14,
-                                  margin:
-                                      const EdgeInsets.symmetric(horizontal: 8),
-                                  color: AppTheme.borderColor(context)
-                                      .withValues(alpha: 0.6),
-                                ),
-                                GestureDetector(
-                                  onTap: _fitContentOrReset,
-                                  child: Icon(
-                                    Icons.fit_screen_rounded,
-                                    size: 16,
-                                    color: colors.ink,
-                                  ),
-                                ),
-                              ],
-                            ),
+                          top: 10,
+                          right: 10,
+                          child: BoardFloatingUndoButton(
+                            canUndo: _undoStack.isNotEmpty && !_saving,
+                            onUndo: _handleUndo,
+                            canRedo: _redoStack.isNotEmpty && !_saving,
+                            onRedo: _handleRedo,
                           ),
                         ),
+
+                        // 悬浮色盘与笔触粗细选择面板
+                        if (_showColorPicker)
+                          Positioned(
+                            left: 12,
+                            bottom: 12,
+                            child: BoardFloatingColorPopover(
+                              colorsList: _penColors,
+                              activeColor: _activeColor,
+                              strokeWidths: _strokeWidths,
+                              activeWidthIdx: _widthIdx,
+                              onSelectColor: (c) {
+                                setState(() {
+                                  _activeColor = c;
+                                  if (_tool == BoardToolMode.strokeEraser) {
+                                    _tool = BoardToolMode.pen;
+                                  }
+                                  _showColorPicker = false;
+                                });
+                              },
+                              onSelectWidthIdx: (idx) =>
+                                  setState(() => _widthIdx = idx),
+                            ),
+                          ),
+
+                        // 几何图形悬浮图标条
+                        if (_showShapePicker)
+                          Positioned(
+                            left: 12,
+                            bottom: 12,
+                            child: GglComicPanel(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
+                              shadowOffset: const Offset(2, 2),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (var i = 0;
+                                      i < BoardShapeKind.values.length;
+                                      i++) ...[
+                                    if (i > 0) const SizedBox(width: 6),
+                                    BoardIconButton(
+                                      icon: _shapeIcon(BoardShapeKind.values[i]),
+                                      tooltip:
+                                          _shapeLabel(BoardShapeKind.values[i]),
+                                      active: _isShapeTool &&
+                                          _shapeKindForTool(_tool) ==
+                                              BoardShapeKind.values[i],
+                                      size: 32,
+                                      onTap: () => setState(() {
+                                        final kind = BoardShapeKind.values[i];
+                                        _lastShapeKind = kind;
+                                        _tool = _toolForShape(kind);
+                                        _showShapePicker = false;
+                                      }),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
 
                         if (_extendHint.isNotEmpty)
                           Positioned(
@@ -815,7 +774,7 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
               ),
             ),
 
-            // Bottom professional brush & geometry dock (full safe-area fill)
+            // 全图标极简底栏：悬浮色盘 + 钢笔 + 橡皮 + 图形 + 纸张 + 清笔迹（无移动按钮）+ 缩放适配
             Container(
               decoration: AppTheme.barDecoration(context, topBorder: true),
               child: SafeArea(
@@ -827,184 +786,112 @@ class _DrawAnswerPageState extends State<DrawAnswerPage> {
                   height: 44,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final c in _penColors)
-                            GestureDetector(
-                              onTap: () => setState(() {
-                                _activeColor = c;
-                                if (_tool == BoardToolMode.strokeEraser ||
-                                    _tool == BoardToolMode.hand) {
-                                  _tool = BoardToolMode.pen;
-                                }
-                              }),
-                              child: Container(
-                                width: 22,
-                                height: 22,
-                                margin: const EdgeInsets.only(right: 6),
-                                decoration: BoxDecoration(
-                                  color: c,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: (_tool == BoardToolMode.pen ||
-                                                _tool ==
-                                                    BoardToolMode.highlighter ||
-                                                _isShapeTool) &&
-                                            _activeColor == c
-                                        ? AppTheme.accentColor(context)
-                                        : AppTheme.borderColor(context),
-                                    width: (_tool == BoardToolMode.pen ||
-                                                _tool ==
-                                                    BoardToolMode.highlighter ||
-                                                _isShapeTool) &&
-                                            _activeColor == c
-                                        ? 2.8
-                                        : 1.4,
-                                  ),
-                                ),
+                    child: Row(
+                      children: [
+                        BoardColorSwatchButton(
+                          color: _activeColor,
+                          open: _showColorPicker,
+                          size: 32,
+                          onTap: () => setState(() {
+                            _showColorPicker = !_showColorPicker;
+                            _showShapePicker = false;
+                          }),
+                        ),
+                        const SizedBox(width: 8),
+                        BoardIconButton(
+                          icon: Icons.edit_rounded,
+                          tooltip: '钢笔',
+                          active: _tool == BoardToolMode.pen,
+                          size: 32,
+                          onTap: () => setState(() {
+                            _tool = BoardToolMode.pen;
+                            _showColorPicker = false;
+                            _showShapePicker = false;
+                          }),
+                        ),
+                        const SizedBox(width: 8),
+                        BoardIconButton(
+                          icon: Icons.auto_fix_normal_rounded,
+                          tooltip: '橡皮',
+                          active: _tool == BoardToolMode.strokeEraser,
+                          size: 32,
+                          onTap: () => setState(() {
+                            _tool = _tool == BoardToolMode.strokeEraser
+                                ? BoardToolMode.pen
+                                : BoardToolMode.strokeEraser;
+                            _showColorPicker = false;
+                            _showShapePicker = false;
+                          }),
+                        ),
+                        const SizedBox(width: 8),
+                        BoardIconButton(
+                          icon: _isShapeTool
+                              ? _shapeIcon(_shapeKindForTool(_tool))
+                              : Icons.category_outlined,
+                          tooltip: _isShapeTool
+                              ? '图形：${_shapeLabel(_shapeKindForTool(_tool))}'
+                              : '几何图形',
+                          active: _isShapeTool || _showShapePicker,
+                          size: 32,
+                          onTap: () => setState(() {
+                            _showShapePicker = !_showShapePicker;
+                            _showColorPicker = false;
+                          }),
+                        ),
+                        const SizedBox(width: 8),
+                        BoardIconButton(
+                          icon: Icons.grid_on_rounded,
+                          tooltip: '切换纸张底纹',
+                          size: 32,
+                          onTap: _cyclePaperStyle,
+                        ),
+                        const SizedBox(width: 8),
+                        BoardIconButton(
+                          icon: Icons.delete_sweep_outlined,
+                          tooltip: '清笔迹',
+                          danger: true,
+                          size: 32,
+                          onTap: (!_hasContent || _saving)
+                              ? null
+                              : () {
+                                  _pushUndoCheckpoint();
+                                  setState(() {
+                                    _strokes.clear();
+                                    _shapes.clear();
+                                    _activeStroke = null;
+                                    _activeShape = null;
+                                  });
+                                },
+                        ),
+                        const Spacer(),
+                        GestureDetector(
+                          onTap: _resetZoomTo100,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Text(
+                              '${(_zoom * 100).round()}%',
+                              style: TextStyle(
+                                color: colors.ink,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
                               ),
                             ),
-                          _ToolChip(
-                            label: '粗细:${_strokeLabels[_widthIdx]}',
-                            active: false,
-                            onTap: () => setState(
-                              () => _widthIdx =
-                                  (_widthIdx + 1) % _strokeWidths.length,
-                            ),
                           ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: '荧光',
-                            active: _tool == BoardToolMode.highlighter,
-                            onTap: () => setState(() {
-                              _tool = _tool == BoardToolMode.highlighter
-                                  ? BoardToolMode.pen
-                                  : BoardToolMode.highlighter;
-                              _showShapePicker = false;
-                            }),
-                          ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: _isShapeTool
-                                ? '图形:${_shapeLabel(_shapeKindForTool(_tool))}'
-                                : '几何图形',
-                            active: _isShapeTool || _showShapePicker,
-                            onTap: () => setState(
-                              () => _showShapePicker = !_showShapePicker,
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: '纸张',
-                            active: false,
-                            onTap: _cyclePaperStyle,
-                          ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: '移动',
-                            active: _tool == BoardToolMode.hand,
-                            onTap: () => setState(() {
-                              _tool = _tool == BoardToolMode.hand
-                                  ? BoardToolMode.pen
-                                  : BoardToolMode.hand;
-                              _showShapePicker = false;
-                            }),
-                          ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: '笔画擦',
-                            active: _tool == BoardToolMode.strokeEraser,
-                            onTap: () => setState(() {
-                              _tool = _tool == BoardToolMode.strokeEraser
-                                  ? BoardToolMode.pen
-                                  : BoardToolMode.strokeEraser;
-                              _showShapePicker = false;
-                            }),
-                          ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: '撤销',
-                            active: false,
-                            disabled: _undoStack.isEmpty || _saving,
-                            onTap: _handleUndo,
-                          ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: '重做',
-                            active: false,
-                            disabled: _redoStack.isEmpty || _saving,
-                            onTap: _handleRedo,
-                          ),
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            label: '清空',
-                            active: false,
-                            disabled: !_hasContent || _saving,
-                            onTap: () {
-                              _pushUndoCheckpoint();
-                              setState(() {
-                                _strokes.clear();
-                                _shapes.clear();
-                                _activeStroke = null;
-                                _activeShape = null;
-                              });
-                            },
-                          ),
-                        ],
-                      ),
+                        ),
+                        BoardIconButton(
+                          icon: Icons.fit_screen_rounded,
+                          tooltip: '适配全部笔迹',
+                          size: 30,
+                          iconSize: 16,
+                          onTap: _fitContentOrReset,
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ToolChip extends StatelessWidget {
-  const _ToolChip({
-    required this.label,
-    required this.active,
-    required this.onTap,
-    this.disabled = false,
-  });
-
-  final String label;
-  final bool active;
-  final bool disabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Opacity(
-      opacity: disabled ? 0.45 : 1.0,
-      child: GestureDetector(
-        onTap: disabled ? null : onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-          decoration: AppTheme.selectableTileDecoration(
-            context,
-            selected: active,
-            unselectedFill: AppTheme.surfaceColor(context),
-            radius: 8,
-          ),
-          child: Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              color: active
-                  ? AppTheme.onAccentColor(context)
-                  : AppTheme.inkColor(context),
-              fontSize: 11.8,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
         ),
       ),
     );

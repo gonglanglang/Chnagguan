@@ -33,6 +33,8 @@ import 'package:guoguanla_app/widgets/home_banner_carousel.dart';
 import 'package:guoguanla_app/widgets/home_top_nav_bar.dart';
 import 'package:guoguanla_app/widgets/math_text.dart';
 import 'package:guoguanla_app/widgets/question_figure_card.dart';
+import 'package:guoguanla_app/widgets/smart_board/board_tool_widgets.dart';
+import 'package:guoguanla_app/widgets/smart_board/smart_board_canvas_surface.dart';
 import 'package:video_player/video_player.dart';
 // ignore: depend_on_referenced_packages
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -590,21 +592,26 @@ void main() {
     expect(find.text('思路'), findsOneWidget);
     expect(find.text('诊断'), findsOneWidget);
     expect(find.text('解题'), findsOneWidget);
-    expect(find.text('画布操作'), findsOneWidget);
-    // 已去除荧光与 LongCat-2.5 模型展示
+    expect(find.byTooltip('画布设置'), findsOneWidget);
+    // 已去除荧光、移动模式与 LongCat-2.5 模型展示
     expect(find.text('荧光'), findsNothing);
+    expect(find.text('移动'), findsNothing);
     expect(find.text('LongCat-2.5'), findsNothing);
 
-    // 点击「画布操作」展示橡皮、移动、撤销、清笔迹
-    await tester.tap(find.text('画布操作'));
+    // 橡皮与清笔迹直接位于底部图标栏，撤销常驻右上角
+    expect(find.byTooltip('橡皮'), findsOneWidget);
+    expect(find.byTooltip('清笔迹'), findsOneWidget);
+    expect(find.byTooltip('撤销'), findsOneWidget);
+    expect(find.byTooltip('画笔颜色与粗细'), findsOneWidget);
+
+    // 点击「画布设置」展示纸张底纹与新建/清空操作（不含已删除的移动按钮）
+    await tester.tap(find.byTooltip('画布设置'));
     await tester.pumpAndSettle();
-    expect(find.text('橡皮'), findsOneWidget);
-    expect(find.text('移动'), findsOneWidget);
-    expect(find.text('撤销'), findsOneWidget);
-    expect(find.text('清笔迹'), findsOneWidget);
+    expect(find.text('画纸底纹'), findsOneWidget);
+    expect(find.text('移动'), findsNothing);
 
     // 关闭菜单并手动录入数学题
-    await tester.tap(find.text('画布操作').first);
+    await tester.tap(find.byTooltip('画布设置'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('拍照'));
     await tester.pumpAndSettle();
@@ -678,19 +685,20 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('竖屏'), findsOneWidget);
-    expect(find.text('大画布'), findsOneWidget);
-    expect(find.text('画布操作'), findsOneWidget);
+    expect(find.byTooltip('竖屏'), findsOneWidget);
+    expect(find.byTooltip('大画布'), findsOneWidget);
+    expect(find.byTooltip('画布设置'), findsOneWidget);
     expect(find.text('拍照'), findsOneWidget);
     expect(find.text('思路'), findsOneWidget);
     expect(find.text('诊断'), findsOneWidget);
     expect(find.text('解题'), findsOneWidget);
 
-    // Toggle immersive big-canvas mode hides bottom dock cleanly
-    await tester.tap(find.text('大画布'));
+    // Toggle immersive big-canvas mode hides bottom dock cleanly while keeping top-right undo
+    await tester.tap(find.byTooltip('大画布'));
     await tester.pumpAndSettle();
-    expect(find.text('显底栏'), findsOneWidget);
-    expect(find.text('钢笔'), findsNothing);
+    expect(find.byTooltip('显底栏'), findsOneWidget);
+    expect(find.byTooltip('钢笔'), findsNothing);
+    expect(find.byTooltip('撤销'), findsOneWidget);
   });
 
   testWidgets(
@@ -827,10 +835,10 @@ void main() {
 
     expect(cache.smartBoardRecords.length, 1);
     expect(cache.smartBoardRecords.first['title'], '椭圆标准方程');
-    expect(find.text('记录(1)'), findsOneWidget);
+    expect(find.byTooltip('画板记录(1)'), findsOneWidget);
 
-    // 5. 打开「记录(1)」新建画板后再恢复「椭圆标准方程」
-    await tester.tap(find.text('记录(1)'));
+    // 5. 打开「画板记录(1)」新建画板后再恢复「椭圆标准方程」
+    await tester.tap(find.byTooltip('画板记录(1)'));
     await tester.pumpAndSettle();
     expect(find.text('已保存画板（1）'), findsOneWidget);
     expect(find.text('已思路'), findsOneWidget);
@@ -839,7 +847,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('引导思路（不含答案）'), findsNothing);
 
-    await tester.tap(find.text('记录(1)'));
+    await tester.tap(find.byTooltip('画板记录(1)'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('椭圆标准方程').last);
     await tester.pumpAndSettle();
@@ -1281,6 +1289,124 @@ void main() {
       find.textContaining('教研实力介绍', findRichText: true),
       findsOneWidget,
     );
+  });
+
+  testWidgets(
+      'TASK-20261201-001 SmartBoardPage floating color popover, bottom icon dock, top-right undo, zero-stray-dot two-finger pan and no edge jump',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(420, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final cache = await GlobalCache.init();
+    final api = _FakeGuoguanlaApi();
+    final themeProvider = ThemeProvider(cache);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<GlobalCache>.value(value: cache),
+          Provider<GuoguanlaApi>.value(value: api),
+          ChangeNotifierProvider<ThemeProvider>.value(value: themeProvider),
+        ],
+        child: Consumer<ThemeProvider>(
+          builder: (context, theme, _) => WelkTheme(
+            data: theme.welkTheme,
+            child: WiredThemeScope(
+              data: theme.skribbleTheme,
+              child: MaterialApp(
+                theme: theme.materialTheme,
+                home: const SmartBoardPage(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. 颜色选择改为单占位按钮 + 悬浮色盘；橡皮/清笔迹位于底部；撤销常驻右上角；删除移动按钮
+    expect(find.byType(BoardColorSwatchButton), findsOneWidget);
+    expect(find.byType(BoardFloatingColorPopover), findsNothing);
+    expect(find.text('移动'), findsNothing);
+
+    final undoPos = tester.getCenter(find.byType(BoardFloatingUndoButton));
+    expect(undoPos.dx, greaterThan(320));
+    expect(undoPos.dy, lessThan(220));
+
+    final eraserPos = tester.getCenter(find.byTooltip('橡皮'));
+    final clearPos = tester.getCenter(find.byTooltip('清笔迹'));
+    expect(eraserPos.dy, greaterThan(700));
+    expect(clearPos.dy, greaterThan(700));
+
+    // 点击单占位颜色圆点 -> 弹出悬浮色盘，点击某色自动收起
+    await tester.tap(find.byType(BoardColorSwatchButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(BoardFloatingColorPopover), findsOneWidget);
+    await tester.tap(find.byTooltip('粗笔触'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BoardColorSwatchButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(BoardFloatingColorPopover), findsNothing);
+
+    // 2. 双指平移缩放（模拟真实手指异步落屏 24ms + 异步抬屏 24ms）必须 0 点痕且视口平滑变化
+    final surfaceBefore =
+        tester.widget<SmartBoardCanvasSurface>(find.byType(SmartBoardCanvasSurface));
+    expect(surfaceBefore.panX, 0);
+    expect(surfaceBefore.panY, 0);
+
+    final f1 = await tester.startGesture(const Offset(160, 340), pointer: 11);
+    await tester.pump(const Duration(milliseconds: 24));
+    final f2 = await tester.startGesture(const Offset(260, 340), pointer: 12);
+    await tester.pump(const Duration(milliseconds: 16));
+    await f1.moveBy(const Offset(50, 35));
+    await f2.moveBy(const Offset(50, 35));
+    await tester.pump(const Duration(milliseconds: 16));
+    await f2.up();
+    await tester.pump(const Duration(milliseconds: 24));
+    await f1.up();
+    await tester.pumpAndSettle();
+
+    final surfaceAfterPan =
+        tester.widget<SmartBoardCanvasSurface>(find.byType(SmartBoardCanvasSurface));
+    expect(surfaceAfterPan.panX, closeTo(50, 2.0));
+    expect(surfaceAfterPan.panY, closeTo(35, 2.0));
+
+    // 双指移动未留下任何点痕：撤销按钮与清笔迹均保持禁用状态
+    final undoWidget =
+        tester.widget<BoardFloatingUndoButton>(find.byType(BoardFloatingUndoButton));
+    expect(undoWidget.canUndo, isFalse);
+
+    // 3. 在贴近画布底部边缘落笔书写 -> 绝不发生突然跳移位移，且撤销自动激活
+    final panYBeforeEdgeWrite = surfaceAfterPan.panY;
+    final panXBeforeEdgeWrite = surfaceAfterPan.panX;
+    final edgeStroke = await tester.startGesture(const Offset(100, 680), pointer: 21);
+    await tester.pump(const Duration(milliseconds: 20));
+    await edgeStroke.moveTo(const Offset(220, 690));
+    await tester.pump(const Duration(milliseconds: 20));
+    await edgeStroke.moveTo(const Offset(360, 695));
+    await tester.pump(const Duration(milliseconds: 20));
+    await edgeStroke.up();
+    await tester.pumpAndSettle();
+
+    final surfaceAfterEdgeWrite =
+        tester.widget<SmartBoardCanvasSurface>(find.byType(SmartBoardCanvasSurface));
+    expect(surfaceAfterEdgeWrite.panY, equals(panYBeforeEdgeWrite));
+    expect(surfaceAfterEdgeWrite.panX, equals(panXBeforeEdgeWrite));
+    expect(find.textContaining('延申书写区'), findsNothing);
+
+    final undoAfterWrite =
+        tester.widget<BoardFloatingUndoButton>(find.byType(BoardFloatingUndoButton));
+    expect(undoAfterWrite.canUndo, isTrue);
+
+    // 点击右上角常驻撤销图标 -> 撤回刚画的笔画
+    await tester.tap(find.byType(BoardFloatingUndoButton));
+    await tester.pumpAndSettle();
+    final undoAfterTap =
+        tester.widget<BoardFloatingUndoButton>(find.byType(BoardFloatingUndoButton));
+    expect(undoAfterTap.canUndo, isFalse);
   });
 }
 

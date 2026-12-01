@@ -28,6 +28,7 @@ dependencies:
   skribble: ^0.3.1
   flutter_widget_from_html_core: ^0.17.4
   share_plus: ^12.0.2
+  perfect_freehand: ^2.5.2+1
 
 dev_dependencies:
   flutter_test:
