@@ -33,6 +33,7 @@ import 'package:guoguanla_app/widgets/home_banner_carousel.dart';
 import 'package:guoguanla_app/widgets/home_top_nav_bar.dart';
 import 'package:guoguanla_app/widgets/math_text.dart';
 import 'package:guoguanla_app/widgets/question_figure_card.dart';
+import 'package:guoguanla_app/widgets/smart_board/board_models.dart';
 import 'package:guoguanla_app/widgets/smart_board/board_tool_widgets.dart';
 import 'package:guoguanla_app/widgets/smart_board/smart_board_canvas_surface.dart';
 import 'package:video_player/video_player.dart';
@@ -1407,6 +1408,142 @@ void main() {
     final undoAfterTap =
         tester.widget<BoardFloatingUndoButton>(find.byType(BoardFloatingUndoButton));
     expect(undoAfterTap.canUndo, isFalse);
+  });
+
+  testWidgets(
+      'TASK-20261201-001 删除当前画板后同步清空画布与草稿，且退出不复活；删除非当前画板不影响当前画布',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(412, 892);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final cache = await GlobalCache.init();
+    final api = _FakeGuoguanlaApi();
+    final themeProvider = ThemeProvider(cache);
+
+    // 预置 2 条已保存画板记录，其中 rec_cur 为当前草稿（含笔迹与题目）
+    final otherRec = SavedSmartBoardRecord(
+      id: 'sb_other_1',
+      title: '历史画板：勾股定理',
+      createdAtMs: 1700000000000,
+      updatedAtMs: 1700000001000,
+      strokes: [
+        BoardStroke(
+          colorValue: 0xFF111827,
+          width: 3.4,
+          points: const [Offset(10, 10), Offset(40, 40)],
+        ),
+      ],
+      problem: const AiRecognizeResult(
+        title: '历史画板：勾股定理',
+        problemText: '已知直角三角形两直角边分别为 3 和 4，求斜边。',
+        subjectTag: '几何',
+        questionType: '解答题',
+        difficulty: '基础',
+      ),
+    );
+    final currentRec = SavedSmartBoardRecord(
+      id: 'sb_cur_2',
+      title: '当前画板：二次函数顶点',
+      createdAtMs: 1700000002000,
+      updatedAtMs: 1700000003000,
+      panX: 48,
+      panY: -36,
+      zoom: 1.5,
+      strokes: [
+        BoardStroke(
+          colorValue: 0xFF2563EB,
+          width: 3.4,
+          points: const [Offset(20, 20), Offset(120, 80)],
+        ),
+      ],
+      problem: const AiRecognizeResult(
+        title: '当前画板：二次函数顶点',
+        problemText: '求 y = x^2 - 4x + 3 的顶点坐标。',
+        subjectTag: '函数',
+        questionType: '解答题',
+        difficulty: '中档',
+      ),
+    );
+    await cache.setSmartBoardRecords([currentRec.toJson(), otherRec.toJson()]);
+    await cache.setSmartBoardDraft(currentRec.toJson());
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<GlobalCache>.value(value: cache),
+          Provider<GuoguanlaApi>.value(value: api),
+          ChangeNotifierProvider<ThemeProvider>.value(value: themeProvider),
+        ],
+        child: Consumer<ThemeProvider>(
+          builder: (context, theme, _) => WelkTheme(
+            data: theme.welkTheme,
+            child: WiredThemeScope(
+              data: theme.skribbleTheme,
+              child: MaterialApp(
+                theme: theme.materialTheme,
+                home: const SmartBoardPage(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 确认初始已恢复当前画板（题目、笔迹与视口偏移均已恢复）
+    expect(find.textContaining('求 y = x^2 - 4x + 3'), findsWidgets);
+    final surfaceInit =
+        tester.widget<SmartBoardCanvasSurface>(find.byType(SmartBoardCanvasSurface));
+    expect(surfaceInit.panX, 48);
+    expect(surfaceInit.zoom, 1.5);
+    expect(find.byTooltip('画板记录(2)'), findsOneWidget);
+
+    // 1. 打开画板记录，先删除「非当前」历史画板 -> 当前画布应保持完整不变
+    await tester.tap(find.byTooltip('画板记录(2)'));
+    await tester.pumpAndSettle();
+    expect(find.text('历史画板：勾股定理'), findsOneWidget);
+    final deleteButtons = find.text('删除');
+    expect(deleteButtons, findsNWidgets(2));
+    await tester.tap(deleteButtons.at(1));
+    await tester.pumpAndSettle();
+
+    expect(find.text('历史画板：勾股定理'), findsNothing);
+    expect(find.textContaining('求 y = x^2 - 4x + 3'), findsWidgets);
+    expect(cache.smartBoardRecords.length, 1);
+
+    // 2. 删除「当前」画板 -> 列表清空，且画布立即重置为空白（无题目、无笔迹、视口复位、草稿清零）
+    await tester.tap(find.text('删除').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('还没有已保存的画板，识题或书写后会自动保存。'), findsOneWidget);
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+
+    expect(find.text('拍照或手写数学题'), findsOneWidget);
+    expect(find.textContaining('求 y = x^2 - 4x + 3'), findsNothing);
+    expect(find.byTooltip('画板记录'), findsOneWidget);
+    final surfaceCleared =
+        tester.widget<SmartBoardCanvasSurface>(find.byType(SmartBoardCanvasSurface));
+    expect(surfaceCleared.panX, 0);
+    expect(surfaceCleared.panY, 0);
+    expect(surfaceCleared.zoom, 1.0);
+    final clearInkBtn = tester.widget<BoardIconButton>(
+      find.byWidgetPredicate(
+        (w) => w is BoardIconButton && w.tooltip == '清笔迹',
+      ),
+    );
+    expect(clearInkBtn.onTap, isNull);
+    expect(cache.smartBoardRecords, isEmpty);
+    expect(cache.smartBoardDraft, isNull);
+
+    // 3. 销毁页面（模拟退出画板触发 dispose -> _flushBoardSave）后仍不会把已删画板写回缓存
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(cache.smartBoardRecords, isEmpty);
+    expect(cache.smartBoardDraft, isNull);
   });
 }
 

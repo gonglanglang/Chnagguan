@@ -248,6 +248,7 @@ class _SmartBoardPageState extends State<SmartBoardPage>
       _undoStack.clear();
       _activeStroke = null;
       _activeShape = null;
+      _eraserCursorWorld = null;
       _paperStyle = record.paperStyle;
       _panX = record.panX;
       _panY = record.panY;
@@ -413,14 +414,36 @@ class _SmartBoardPageState extends State<SmartBoardPage>
   }
 
   void _deleteSavedBoard(SavedSmartBoardRecord record) {
+    final isCurrent = record.id == _boardId;
+    if (isCurrent) {
+      _draftSaveTimer?.cancel();
+    }
     final nextList = List<SavedSmartBoardRecord>.from(_savedRecords)
       ..removeWhere((r) => r.id == record.id);
     setState(() => _savedRecords = nextList);
     unawaited(
       _cache?.setSmartBoardRecords(nextList.map((e) => e.toJson()).toList()),
     );
-    if (record.id == _boardId) {
+    if (isCurrent) {
+      var nowMs = DateTime.now().millisecondsSinceEpoch;
+      var freshId = _generateBoardId(nowMs);
+      if (freshId == _boardId) {
+        nowMs += 1;
+        freshId = _generateBoardId(nowMs);
+      }
+      final fresh = SavedSmartBoardRecord(
+        id: freshId,
+        title: _defaultUntitledTitle(nowMs),
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        paperStyle: _paperStyle,
+      );
+      _applyRecordState(fresh, notify: true);
+      _revealCtrl.value = 1.0;
       unawaited(_cache?.setSmartBoardDraft(null));
+      _showHint('已删除当前画板并清空画布');
+    } else {
+      _showHint('已删除画板记录');
     }
   }
 
