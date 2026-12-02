@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, nextTick, onBeforeUnmount } from "vue";
 import { useRouter } from "vue-router";
-import * as echarts from "echarts";
+import type { ECharts } from "echarts/core";
+import echarts from "@/plugins/echarts";
 import {
   getDashboardOverview,
   getOnlineStudents,
@@ -20,7 +21,7 @@ const overview = ref<DashboardOverview | null>(null);
 const onlineSummary = ref<OnlineStudentSummary | null>(null);
 const onlineDrawerVisible = ref(false);
 const chartRef = ref<HTMLElement | null>(null);
-let chartInstance: echarts.ECharts | null = null;
+let chartInstance: ECharts | null = null;
 let onlineTimer: number | null = null;
 
 async function fetchOverview() {

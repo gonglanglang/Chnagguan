@@ -37,9 +37,9 @@ timeout(time: 20, unit: 'MINUTES') {
               set -e
               mkdir -p "${PNPM_STORE_DIR}"
               pnpm install --frozen-lockfile --store-dir "${PNPM_STORE_DIR}" --registry=https://registry.npmmirror.com
-              NODE_OPTIONS=--max-old-space-size=1024 pnpm typecheck
+              NODE_OPTIONS=--max-old-space-size=1536 pnpm typecheck
               rm -rf dist
-              NODE_OPTIONS=--max-old-space-size=1024 pnpm exec vite build
+              NODE_OPTIONS=--max-old-space-size=1536 pnpm exec vite build
             '''
           }
         }

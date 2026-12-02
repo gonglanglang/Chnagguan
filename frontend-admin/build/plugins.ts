@@ -5,13 +5,12 @@ import { resolve } from "node:path";
 import { viteBuildInfo } from "./info";
 import svgLoader from "vite-svg-loader";
 import Icons from "unplugin-icons/vite";
-import type { PluginOption } from "vite";
+import type { ConfigEnv, PluginOption } from "vite";
 import vueJsx from "@vitejs/plugin-vue-jsx";
 import tailwindcss from "@tailwindcss/vite";
 import { configCompressPlugin } from "./compress";
 import removeNoMatch from "vite-plugin-router-warn";
 import { visualizer } from "rollup-plugin-visualizer";
-import removeConsole from "vite-plugin-remove-console";
 import { codeInspectorPlugin } from "code-inspector-plugin";
 
 const iconCollectionCache: Record<string, any> = {};
@@ -25,9 +24,11 @@ function loadIconCollection(name: string) {
 
 export function getPluginsList(
   VITE_CDN: boolean,
-  VITE_COMPRESSION: ViteCompression
+  VITE_COMPRESSION: ViteCompression,
+  command: ConfigEnv["command"] = "serve"
 ): PluginOption[] {
   const lifecycle = process.env.npm_lifecycle_event;
+  const isBuild = command === "build";
   return [
     tailwindcss(),
     vue({
@@ -39,23 +40,15 @@ export function getPluginsList(
     }),
     // jsx、tsx语法支持
     vueJsx(),
-    /**
-     * 在页面上按住组合键时，鼠标在页面移动即会在 DOM 上出现遮罩层并显示相关信息，点击一下将自动打开 IDE 并将光标定位到元素对应的代码位置
-     * Mac 默认组合键 Option + Shift
-     * Windows 默认组合键 Alt + Shift
-     * 更多用法看 https://inspector.fe-dev.cn/guide/start.html
-     */
-    codeInspectorPlugin({
-      bundler: "vite",
-      hideConsole: true
-    }),
+    // 仅开发模式启用 IDE 跳转与路由提示插件，避免生产构建占用额外内存
+    !isBuild
+      ? codeInspectorPlugin({
+          bundler: "vite",
+          hideConsole: true
+        })
+      : null,
     viteBuildInfo(),
-    /**
-     * 开发环境下移除非必要的vue-router动态路由警告No match found for location with path
-     * 非必要具体看 https://github.com/vuejs/router/issues/521 和 https://github.com/vuejs/router/issues/359
-     * vite-plugin-router-warn只在开发环境下启用，只处理vue-router文件并且只在服务启动或重启时运行一次，性能消耗可忽略不计
-     */
-    removeNoMatch(),
+    !isBuild ? removeNoMatch() : null,
     // svg组件化支持
     svgLoader(),
     // 自动按需加载图标（直接读取本地 @iconify/json，避免向上级目录回溯扫描）
@@ -69,8 +62,6 @@ export function getPluginsList(
     }),
     VITE_CDN ? cdn : null,
     configCompressPlugin(VITE_COMPRESSION),
-    // 线上环境删除console
-    removeConsole({ external: ["src/assets/iconfont/iconfont.js"] }),
     // 打包分析
     lifecycle === "report"
       ? visualizer({ open: true, brotliSize: true, filename: "report.html" })
